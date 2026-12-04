@@ -1,188 +1,291 @@
-import streamlit as st
+# -*- coding: utf-8 -*-
+"""
+AZNAG SHOP - معالجة دفعة الطلبيات (Streamlit)
+تشغيل:   streamlit run app.py
+المتطلبات: pip install streamlit pandas openpyxl
+
+الخطوات اللي كيديرها التطبيق على كل دفعة:
+  1) زيادة درهم (أو المبلغ لي تختار) على PRIX
+  2) نقل رقم الهاتف 2 إلى خانة COMMENTAIRE
+  3) تحويل VILLE (المدن) و EQUIPE (المصدر) إلى الفرنسية
+  4) تنزيل ملف Excel جاهز بنفس تنسيق الملف الأصلي
+"""
+import io
+import re
+import unicodedata
+
 import pandas as pd
-from io import BytesIO
+import streamlit as st
+from openpyxl import load_workbook
+from openpyxl.styles import Alignment, Font, PatternFill
 
-st.set_page_config(
-    page_title="AZNAG SHOP | Statistiques",
-    page_icon="📊",
-    layout="wide",
-)
+# ----------------------------------------------------------------------------
+# قواميس التحويل  (زيد فيها أي مدينة/مصدر جديد، أو عدّلها من الواجهة)
+# ----------------------------------------------------------------------------
+CITIES_AR_TO_FR = {
+    "الدار البيضاء": "Casablanca", "دار البيضاء": "Casablanca", "الدارالبيضاء": "Casablanca",
+    "مراكش": "Marrakech", "الرباط": "Rabat", "سلا": "Salé", "طنجة": "Tanger",
+    "فاس": "Fès", "مكناس": "Meknès", "أكادير": "Agadir", "اكادير": "Agadir",
+    "وجدة": "Oujda", "القنيطرة": "Kénitra", "تطوان": "Tétouan", "تطؤان": "Tétouan",
+    "آسفي": "Safi", "اسفي": "Safi", "الجديدة": "El Jadida", "الصويرة": "Essaouira",
+    "بني ملال": "Béni Mellal", "خريبكة": "Khouribga", "الناظور": "Nador",
+    "تازة": "Taza", "العيون": "Laâyoune", "الداخلة": "Dakhla", "ورزازات": "Ouarzazate",
+    "زاكورة": "Zagora", "أرفود": "Erfoud", "ارفود": "Erfoud", "الرشيدية": "Errachidia",
+    "المحمدية": "Mohammedia", "سطات": "Settat", "برشيد": "Berrechid",
+    "الحسيمة": "Al Hoceïma", "تمارة": "Témara", "العرائش": "Larache",
+    "بركان": "Berkane", "تارودانت": "Taroudant", "قلعة السراغنة": "Kelâat Sraghna",
+    "الفقيه بن صالح": "Fquih Ben Salah", "خنيفرة": "Khénifra", "ازرو": "Azrou",
+    "أزرو": "Azrou", "إفران": "Ifrane", "الخميسات": "Khémisset", "سيدي قاسم": "Sidi Kacem",
+    "سيدي سليمان": "Sidi Slimane", "وزان": "Ouezzane", "شفشاون": "Chefchaouen",
+    "تنغير": "Tinghir", "طاطا": "Tata", "كلميم": "Guelmim", "سيدي إفني": "Sidi Ifni",
+    "عين تاوجطات": "Aïn Taoujdate", "زغنغان": "Zeghanghane",
+}
+# تصحيح كتابات لاتينية شائعة (مفتاح بحروف صغيرة بدون تشكيل)
+CITIES_FR_FIX = {
+    "casa": "Casablanca", "casablanca": "Casablanca", "marrakech": "Marrakech",
+    "marrakesh": "Marrakech", "tanger": "Tanger", "tangier": "Tanger", "fes": "Fès",
+    "fez": "Fès", "meknes": "Meknès", "sale": "Salé", "kenitra": "Kénitra",
+    "tetouan": "Tétouan", "el jadida": "El Jadida", "eljadida": "El Jadida",
+    "ain taoujdate": "Aïn Taoujdate", "beni mellal": "Béni Mellal",
+    "zegangan": "Zeghanghane", "zeghanghane": "Zeghanghane", "agadir": "Agadir",
+    "oujda": "Oujda", "safi": "Safi", "erfoud": "Erfoud", "zagora": "Zagora",
+    "rabat": "Rabat",
+}
+# المصدر (عمود EQUIPE). المفتاح بحروف صغيرة.
+SOURCES_FIX = {
+    "kha": "Khadija", "kha2": "Khadija", "min": "Meryem", "kw": "Kw",
+    "kha insta": "Khadija Insta", "min insta": "Meryem Insta",
+    "خديجة": "Khadija", "مريم": "Meryem", "انستا": "Insta", "إنستا": "Insta",
+    "انستغرام": "Instagram", "فيسبوك": "Facebook", "واتساب": "WhatsApp",
+    "تيكتوك": "TikTok",
+}
 
-st.markdown("""
-<style>
-.block-container {padding-top: 1.2rem; max-width: 1100px;}
-h1, h2, h3 {text-align: right;}
-div[data-testid="stMetric"] {direction: rtl; text-align: right;}
-</style>
-""", unsafe_allow_html=True)
+REQUIRED = ["DESTINATAIRE", "VILLE", "TELEPHONE", "ADRESSE", "PRIX",
+            "EQUIPE", "COMMENTAIRE", "MARCHANDISE"]
 
-st.title("📊 AZNAG SHOP")
-st.subheader("إحصائيات الطلبات والمبيعات")
-st.write("رفع ملف Excel ديال الطلبات باش تحسب المبيعات وتخرج تقرير.")
 
-file = st.file_uploader("اختار ملف Excel", type=["xlsx", "xls"])
+# ----------------------------------------------------------------------------
+# دوال مساعدة
+# ----------------------------------------------------------------------------
+def _norm(s: str) -> str:
+    s = unicodedata.normalize("NFKD", str(s))
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", s).strip().lower()
 
-def find_column(columns, candidates):
-    normalized = {str(c).strip().lower(): c for c in columns}
-    for candidate in candidates:
-        if candidate.lower() in normalized:
-            return normalized[candidate.lower()]
-    return None
 
-if file:
-    try:
-        df = pd.read_excel(file)
-        if df.empty:
-            st.warning("الملف خاوي أو ما فيه حتى طلب.")
-            st.stop()
+def _is_empty(v) -> bool:
+    return v is None or (isinstance(v, float) and pd.isna(v)) or str(v).strip() in ("", "nan", "None")
 
-        columns = list(df.columns)
-        st.success(f"تم تحميل الملف: {file.name} — {len(df)} سطر")
 
-        st.markdown("### اختيار الأعمدة")
-        c1, c2 = st.columns(2)
+def clean_phone(v) -> str:
+    """يرجع رقم مغربي نظيف (10 أرقام تبدأ بـ 0) أو النص كما هو."""
+    if _is_empty(v):
+        return ""
+    d = re.sub(r"\D", "", str(v))
+    if d.startswith("212") and len(d) == 12:
+        d = "0" + d[3:]
+    elif len(d) == 9 and d[0] in "567":
+        d = "0" + d
+    return d
 
-        price_guess = find_column(columns, ["PRIX", "PRICE", "الثمن", "السعر", "TOTAL"])
-        qty_guess = find_column(columns, ["QUANTITE", "QUANTITY", "QTE", "الكمية"])
-        city_guess = find_column(columns, ["VILLE", "CITY", "المدينة"])
-        product_guess = find_column(columns, ["PRODUIT", "PRODUCT", "المنتوج", "المنتج"])
-        source_guess = find_column(columns, ["EQUIPE", "SOURCE", "المصدر"])
 
-        price_col = c1.selectbox(
-            "عمود الثمن",
-            columns,
-            index=columns.index(price_guess) if price_guess in columns else 0
-        )
-        qty_options = ["كل سطر = طلب واحد"] + columns
-        qty_col = c2.selectbox(
-            "عمود الكمية (اختياري)",
-            qty_options,
-            index=qty_options.index(qty_guess) if qty_guess in columns else 0
-        )
+def extract_phones(v) -> list:
+    """كيجمع كل الأرقام الموجودة في خلية وحدة (مفصولة بـ / - , مسافة...)."""
+    if _is_empty(v):
+        return []
+    txt = str(v)
+    found = re.findall(r"(?:\+?212|0)?[\s.\-]?[5-7](?:[\s.\-]?\d){8}", txt)
+    out = []
+    for f in found:
+        p = clean_phone(f)
+        if p and p not in out:
+            out.append(p)
+    return out
 
-        c3, c4, c5 = st.columns(3)
-        city_col = c3.selectbox(
-            "المدينة (اختياري)",
-            ["بدون"] + columns,
-            index=columns.index(city_guess) + 1 if city_guess in columns else 0
-        )
-        product_col = c4.selectbox(
-            "المنتوج (اختياري)",
-            ["بدون"] + columns,
-            index=columns.index(product_guess) + 1 if product_guess in columns else 0
-        )
-        source_col = c5.selectbox(
-            "المصدر / EQUIPE (اختياري)",
-            ["بدون"] + columns,
-            index=columns.index(source_guess) + 1 if source_guess in columns else 0
-        )
 
-        # Convert prices robustly, including values like "250 DH" or "250,00"
-        prices = (
-            df[price_col].astype(str)
-            .str.replace("DH", "", regex=False)
-            .str.replace("dh", "", regex=False)
-            .str.replace(" ", "", regex=False)
-            .str.replace(",", ".", regex=False)
-        )
-        df["_PRICE_NUM"] = pd.to_numeric(prices, errors="coerce").fillna(0)
+def city_to_fr(v, extra: dict) -> str:
+    if _is_empty(v):
+        return ""
+    s = str(v).strip()
+    key_ar = re.sub(r"\s+", " ", s)
+    if key_ar in extra:
+        return extra[key_ar]
+    if key_ar in CITIES_AR_TO_FR:
+        return CITIES_AR_TO_FR[key_ar]
+    k = _norm(s)
+    for src in (extra, CITIES_FR_FIX):
+        for kk, vv in src.items():
+            if _norm(kk) == k:
+                return vv
+    return s.title() if s.isascii() else s
 
-        if qty_col == "كل سطر = طلب واحد":
-            df["_QTY_NUM"] = 1
+
+def source_to_fr(v, extra: dict) -> str:
+    if _is_empty(v):
+        return ""
+    s = str(v).strip()
+    k = _norm(s)
+    for src in (extra, SOURCES_FIX):
+        for kk, vv in src.items():
+            if _norm(kk) == k:
+                return vv
+    return s
+
+
+def process(df: pd.DataFrame, add_price: float, extra_cities: dict,
+            extra_sources: dict, comment_prefix: str, phone2_col: str | None):
+    df = df.copy()
+    df.columns = [str(c).strip().upper() for c in df.columns]
+    missing = [c for c in REQUIRED if c not in df.columns]
+    if missing:
+        raise ValueError(f"أعمدة ناقصة في الملف: {', '.join(missing)}")
+
+    # 1) الثمن + الزيادة
+    df["PRIX"] = pd.to_numeric(df["PRIX"], errors="coerce").fillna(0) + add_price
+    df["PRIX"] = df["PRIX"].apply(lambda x: int(x) if float(x).is_integer() else x)
+
+    # 2) الهاتف 1 / الهاتف 2
+    tel1, comments = [], []
+    for _, row in df.iterrows():
+        phones = extract_phones(row["TELEPHONE"])
+        com_raw = "" if _is_empty(row["COMMENTAIRE"]) else str(row["COMMENTAIRE"]).strip()
+        com_phones = extract_phones(com_raw)
+        p2 = ""
+        if phone2_col and phone2_col in df.columns and not _is_empty(row[phone2_col]):
+            p2 = clean_phone(row[phone2_col])
+
+        # الرقم الأول
+        if phones:
+            first = phones[0]
+            rest = phones[1:]
+        elif com_phones:                       # TELEPHONE خاوي والرقم ف التعليق
+            first, rest = com_phones[0], com_phones[1:]
+            com_raw = ""                        # الرقم تنقل لخانة الهاتف
         else:
-            df["_QTY_NUM"] = pd.to_numeric(df[qty_col], errors="coerce").fillna(1)
+            first, rest = clean_phone(row["TELEPHONE"]), []
 
-        df["_TOTAL_CALC"] = df["_PRICE_NUM"] * df["_QTY_NUM"]
+        phone2 = p2 or (rest[0] if rest else "")
+        if not phone2 and com_phones and phones:
+            phone2 = com_phones[0]
+        parts = []
+        if phone2:
+            parts.append(f"{comment_prefix}{phone2}")
+        if com_raw and not (phone2 and extract_phones(com_raw) == [phone2]):
+            parts.append(com_raw)
+        tel1.append(first)
+        comments.append(" | ".join(parts))
+    df["TELEPHONE"] = tel1
+    df["COMMENTAIRE"] = comments
 
-        # If selected price column is already a total, choose quantity mode accordingly.
-        total_sales = float(df["_TOTAL_CALC"].sum())
-        order_count = int(len(df))
-        total_units = float(df["_QTY_NUM"].sum())
-        average_order = total_sales / order_count if order_count else 0
+    # 3) الفرنسية
+    df["VILLE"] = df["VILLE"].apply(lambda v: city_to_fr(v, extra_cities))
+    df["EQUIPE"] = df["EQUIPE"].apply(lambda v: source_to_fr(v, extra_sources))
+    return df[REQUIRED]
 
-        st.markdown("### الملخص")
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("عدد الطلبات / الأسطر", f"{order_count:,}")
-        m2.metric("مجموع الكميات", f"{total_units:,.0f}")
-        m3.metric("مجموع المبيعات", f"{total_sales:,.2f} DH")
-        m4.metric("متوسط الطلب", f"{average_order:,.2f} DH")
 
-        st.markdown("### تفاصيل الإحصائيات")
-        tab1, tab2, tab3, tab4 = st.tabs(["البيانات", "حسب المدينة", "حسب المنتوج", "حسب المصدر"])
+def to_excel_bytes(df: pd.DataFrame, template_bytes: bytes | None) -> bytes:
+    """كيكتب النتيجة. إلا كان الملف الأصلي موجود كيحافظ على تنسيقو."""
+    if template_bytes:
+        wb = load_workbook(io.BytesIO(template_bytes))
+        ws = wb.worksheets[0]
+        header = {str(c.value).strip().upper(): c.column for c in ws[1] if c.value}
+        style_row = {col: ws.cell(row=2, column=idx) for col, idx in header.items()}
+        ws.delete_rows(2, ws.max_row)
+        for r, rec in enumerate(df.to_dict("records"), start=2):
+            for col, val in rec.items():
+                if col not in header:
+                    continue
+                cell = ws.cell(row=r, column=header[col], value=val)
+                src = style_row.get(col)
+                if src is not None and src.has_style:
+                    cell._style = src._style
+        # ملاحظة: delete_rows كيمسح تنسيق السطر 2 — نعاود نطبقو
+        out = io.BytesIO()
+        wb.save(out)
+        return out.getvalue()
 
-        with tab1:
-            st.dataframe(df.drop(columns=["_PRICE_NUM", "_QTY_NUM", "_TOTAL_CALC"]), use_container_width=True)
+    out = io.BytesIO()
+    with pd.ExcelWriter(out, engine="openpyxl") as xw:
+        df.to_excel(xw, index=False, sheet_name="Commandes")
+        ws = xw.sheets["Commandes"]
+        for c in ws[1]:
+            c.font = Font(name="Arial", bold=True, color="FFFFFF")
+            c.fill = PatternFill("solid", fgColor="2E5395")
+            c.alignment = Alignment(horizontal="center")
+        for col in ws.columns:
+            ws.column_dimensions[col[0].column_letter].width = 22
+    return out.getvalue()
 
-        def group_sales(column):
-            result = df.groupby(column, dropna=False)["_TOTAL_CALC"].sum().sort_values(ascending=False)
-            result.index = result.index.astype(str)
-            return result.rename("المبيعات (DH)").reset_index(names=column)
 
-        with tab2:
-            if city_col != "بدون":
-                result = group_sales(city_col)
-                st.dataframe(result, use_container_width=True)
-                st.bar_chart(result.set_index(city_col)["المبيعات (DH)"])
-            else:
-                st.info("اختار عمود المدينة باش تظهر الإحصائيات.")
+# ----------------------------------------------------------------------------
+# الواجهة
+# ----------------------------------------------------------------------------
+st.set_page_config(page_title="AZNAG SHOP - معالجة الدفعة", page_icon="📦", layout="wide")
+st.title("📦 AZNAG SHOP — معالجة دفعة الطلبيات")
 
-        with tab3:
-            if product_col != "بدون":
-                result = group_sales(product_col)
-                st.dataframe(result, use_container_width=True)
-                st.bar_chart(result.set_index(product_col)["المبيعات (DH)"])
-            else:
-                st.info("اختار عمود المنتوج باش تظهر الإحصائيات.")
+with st.sidebar:
+    st.header("⚙️ الإعدادات")
+    add_price = st.number_input("الزيادة على الثمن (درهم)", value=1.0, step=1.0)
+    comment_prefix = st.text_input("بادئة الهاتف 2 في التعليق", value="Tél 2 : ")
+    phone2_col = st.text_input("اسم عمود الهاتف 2 (إلى كان موجود)", value="TELEPHONE2")
+    st.caption("إلى ما كاينش هاد العمود، التطبيق كيجيب الرقم الثاني من خانة TELEPHONE أو COMMENTAIRE.")
+    st.subheader("قواميس إضافية")
+    st.caption("سطر لكل تحويل بهاد الشكل:  الكلمة=الترجمة")
+    cities_txt = st.text_area("مدن", placeholder="سيدي بنور=Sidi Bennour", height=100)
+    sources_txt = st.text_area("مصدر", placeholder="انستا=Insta", height=100)
 
-        with tab4:
-            if source_col != "بدون":
-                result = group_sales(source_col)
-                st.dataframe(result, use_container_width=True)
-                st.bar_chart(result.set_index(source_col)["المبيعات (DH)"])
-            else:
-                st.info("اختار عمود المصدر / EQUIPE باش تظهر الإحصائيات.")
 
-        # Export complete analyzed workbook
-        export_df = df.copy()
-        export_df["PRIX_CALCULE"] = export_df["_PRICE_NUM"]
-        export_df["QUANTITE_CALCULEE"] = export_df["_QTY_NUM"]
-        export_df["TOTAL_CALCULE"] = export_df["_TOTAL_CALC"]
-        export_df = export_df.drop(columns=["_PRICE_NUM", "_QTY_NUM", "_TOTAL_CALC"])
+def parse_map(txt: str) -> dict:
+    d = {}
+    for line in txt.splitlines():
+        if "=" in line:
+            a, b = line.split("=", 1)
+            if a.strip() and b.strip():
+                d[a.strip()] = b.strip()
+    return d
 
-        summary = pd.DataFrame({
-            "Indicateur": ["Nombre de lignes/commandes", "Quantité totale", "Total ventes (DH)", "Panier moyen (DH)"],
-            "Valeur": [order_count, total_units, total_sales, average_order],
-        })
 
-        output = BytesIO()
-        with pd.ExcelWriter(output, engine="openpyxl") as writer:
-            summary.to_excel(writer, sheet_name="Résumé", index=False)
-            export_df.to_excel(writer, sheet_name="Commandes", index=False)
-            if city_col != "بدون":
-                group_sales(city_col).to_excel(writer, sheet_name="Par ville", index=False)
-            if product_col != "بدون":
-                group_sales(product_col).to_excel(writer, sheet_name="Par produit", index=False)
-            if source_col != "بدون":
-                group_sales(source_col).to_excel(writer, sheet_name="Par source", index=False)
+up = st.file_uploader("ارفع ملف الدفعة (Excel)", type=["xlsx", "xls"])
 
-        st.download_button(
-            "📥 تحميل تقرير Excel",
-            data=output.getvalue(),
-            file_name="AZNAG_SHOP_STATISTIQUES.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+if up:
+    raw = up.getvalue()
+    df_in = pd.read_excel(io.BytesIO(raw), dtype=str)
+    st.subheader("قبل")
+    st.dataframe(df_in, use_container_width=True)
+    try:
+        df_out = process(
+            pd.read_excel(io.BytesIO(raw), dtype={"TELEPHONE": str}),
+            add_price, parse_map(cities_txt), parse_map(sources_txt),
+            comment_prefix, phone2_col.strip().upper() or None,
         )
-
     except Exception as e:
-        st.error("وقع خطأ فقراءة الملف. تأكد أنه Excel صحيح وأنه ماشي محمي بكلمة سر.")
-        st.caption(f"تفاصيل تقنية: {e}")
+        st.error(str(e))
+        st.stop()
+
+    st.subheader("بعد")
+    st.dataframe(df_out, use_container_width=True)
+
+    # تنبيه على المدن/المصادر اللي بقات بالعربية
+    ar = re.compile(r"[\u0600-\u06FF]")
+    bad_c = sorted({v for v in df_out["VILLE"] if ar.search(str(v))})
+    bad_s = sorted({v for v in df_out["EQUIPE"] if ar.search(str(v))})
+    if bad_c:
+        st.warning("مدن باقة بالعربية، زيدها فالقاموس: " + " ، ".join(bad_c))
+    if bad_s:
+        st.warning("مصادر باقة بالعربية، زيدها فالقاموس: " + " ، ".join(bad_s))
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("عدد الطلبيات", len(df_out))
+    c2.metric("مجموع الثمن", f"{int(df_out['PRIX'].sum())} DH")
+    c3.metric("طلبيات بهاتف 2", int((df_out["COMMENTAIRE"].str.len() > 0).sum()))
+
+    base = up.name.rsplit(".", 1)[0]
+    st.download_button(
+        "⬇️ تنزيل الملف الجاهز",
+        data=to_excel_bytes(df_out, raw if up.name.lower().endswith("xlsx") else None),
+        file_name=f"{base}_traite.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        type="primary",
+    )
 else:
-    st.info("بدا برفع ملف Excel ديال الطلبات من هنا.")
-    st.markdown("""
-    **التطبيق كيحسب:**
-    - عدد الطلبات والأسطر
-    - مجموع الكميات
-    - مجموع المبيعات ومتوسط الطلب
-    - المبيعات حسب المدينة والمنتوج والمصدر
-    - تقرير Excel قابل للتحميل
-    """)
+    st.info("ارفع ملف Excel بنفس الأعمدة: " + " | ".join(REQUIRED))
