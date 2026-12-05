@@ -38,7 +38,7 @@ CITIES_AR_TO_FR = {
     "أزرو": "Azrou", "إفران": "Ifrane", "الخميسات": "Khémisset", "سيدي قاسم": "Sidi Kacem",
     "سيدي سليمان": "Sidi Slimane", "وزان": "Ouezzane", "شفشاون": "Chefchaouen",
     "تنغير": "Tinghir", "طاطا": "Tata", "كلميم": "Guelmim", "سيدي إفني": "Sidi Ifni",
-    "عين تاوجطات": "Aïn Taoujdate", "زغنغان": "Zeghanghane",
+    "عين تاوجطات": "Aïn Taoujdate", "زغنغان": "Zegangan",
 }
 # تصحيح كتابات لاتينية شائعة (مفتاح بحروف صغيرة بدون تشكيل)
 CITIES_FR_FIX = {
@@ -47,18 +47,18 @@ CITIES_FR_FIX = {
     "fez": "Fès", "meknes": "Meknès", "sale": "Salé", "kenitra": "Kénitra",
     "tetouan": "Tétouan", "el jadida": "El Jadida", "eljadida": "El Jadida",
     "ain taoujdate": "Aïn Taoujdate", "beni mellal": "Béni Mellal",
-    "zegangan": "Zeghanghane", "zeghanghane": "Zeghanghane", "agadir": "Agadir",
+    "zegangan": "Zegangan", "agadir": "Agadir",
     "oujda": "Oujda", "safi": "Safi", "erfoud": "Erfoud", "zagora": "Zagora",
     "rabat": "Rabat",
 }
 # المصدر (عمود EQUIPE). المفتاح بحروف صغيرة.
-SOURCES_FIX = {
-    "kha": "Khadija", "kha2": "Khadija", "min": "Meryem", "kw": "Kw",
-    "kha insta": "Khadija Insta", "min insta": "Meryem Insta",
-    "خديجة": "Khadija", "مريم": "Meryem", "انستا": "Insta", "إنستا": "Insta",
+SOURCES_FIX = {   # كيحوّل غير الكلمات العربية. الرموز اللاتينية (Kw, Kha, min insta...) كتبقى كيف هي
+    "خديجة": "Kha", "مريم": "Min", "انستا": "Insta", "إنستا": "Insta",
     "انستغرام": "Instagram", "فيسبوك": "Facebook", "واتساب": "WhatsApp",
     "تيكتوك": "TikTok",
 }
+# بادئة نوع المنتوج (اسم المنتوج بحروف كبيرة -> الكلمة العربية اللي كتتكتب قبلو)
+PRODUCT_PREFIX = {"MASILYA": "أونصومبل", "YARA": "أونصومبل"}
 
 REQUIRED = ["DESTINATAIRE", "VILLE", "TELEPHONE", "ADRESSE", "PRIX",
             "EQUIPE", "COMMENTAIRE", "MARCHANDISE"]
@@ -144,33 +144,21 @@ def process(df: pd.DataFrame, add_price: float, extra_cities: dict,
     df["PRIX"] = pd.to_numeric(df["PRIX"], errors="coerce").fillna(0) + add_price
     df["PRIX"] = df["PRIX"].apply(lambda x: int(x) if float(x).is_integer() else x)
 
-    # 2) الهاتف 1 / الهاتف 2
+    # 2) الهاتف 1 يبقى فـ TELEPHONE، الهاتف 2 يتحط فـ COMMENTAIRE
     tel1, comments = [], []
     for _, row in df.iterrows():
         phones = extract_phones(row["TELEPHONE"])
         com_raw = "" if _is_empty(row["COMMENTAIRE"]) else str(row["COMMENTAIRE"]).strip()
-        com_phones = extract_phones(com_raw)
         p2 = ""
         if phone2_col and phone2_col in df.columns and not _is_empty(row[phone2_col]):
             p2 = clean_phone(row[phone2_col])
-
-        # الرقم الأول
-        if phones:
-            first = phones[0]
-            rest = phones[1:]
-        elif com_phones:                       # TELEPHONE خاوي والرقم ف التعليق
-            first, rest = com_phones[0], com_phones[1:]
-            com_raw = ""                        # الرقم تنقل لخانة الهاتف
-        else:
-            first, rest = clean_phone(row["TELEPHONE"]), []
-
-        phone2 = p2 or (rest[0] if rest else "")
-        if not phone2 and com_phones and phones:
-            phone2 = com_phones[0]
+        if not p2 and len(phones) > 1:
+            p2 = phones[1]
+        first = phones[0] if phones else clean_phone(row["TELEPHONE"])
         parts = []
-        if phone2:
-            parts.append(f"{comment_prefix}{phone2}")
-        if com_raw and not (phone2 and extract_phones(com_raw) == [phone2]):
+        if p2 and p2 not in com_raw:
+            parts.append(f"{comment_prefix}{p2}")
+        if com_raw:
             parts.append(com_raw)
         tel1.append(first)
         comments.append(" | ".join(parts))
@@ -209,12 +197,111 @@ def to_excel_bytes(df: pd.DataFrame, template_bytes: bytes | None) -> bytes:
         df.to_excel(xw, index=False, sheet_name="Commandes")
         ws = xw.sheets["Commandes"]
         for c in ws[1]:
-            c.font = Font(name="Arial", bold=True, color="FFFFFF")
+            c.font = Font(name="Arial", size=11, bold=True, color="FFFFFF")
             c.fill = PatternFill("solid", fgColor="2E5395")
             c.alignment = Alignment(horizontal="center")
-        for col in ws.columns:
-            ws.column_dimensions[col[0].column_letter].width = 22
+        for row in ws.iter_rows(min_row=2):
+            for c in row:
+                c.font = Font(name="Arial", size=11)
+                c.alignment = Alignment(horizontal="center", wrap_text=True)
+        for col, w in zip("ABCDEFGH", [18, 16, 14, 28, 10, 10, 14, 32]):
+            ws.column_dimensions[col].width = w
+        ws.freeze_panes = "A2"
     return out.getvalue()
+
+
+# ----------------------------------------------------------------------------
+# قراءة الطلبيات الملصوقة من واتساب
+# ----------------------------------------------------------------------------
+_INVIS = dict.fromkeys(map(ord, "\u2060\u200b\u200c\u200d\u200e\u200f\ufeff\u202a\u202b\u202c\u202d\u202e"), None)
+_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def _field(key: str):
+    k = re.sub(r"[^\w\s]", "", key).strip()
+    k = re.sub(r"\s+", " ", k)
+    if "ثمن" in k: return "price"
+    if "المنتوج" in k and "اسم" in k: return "product"
+    if "عدد" in k: return "qty"
+    if "اللون" in k: return "color"
+    if "المقاس" in k: return "size"
+    if k.startswith("رقم") and re.search(r"2|ثاني", k): return "phone2"
+    if "هاتف" in k: return "phone"
+    if "المدينة" in k: return "city"
+    if "العنوان" in k: return "address"
+    if k in ("الاسم", "اسم"): return "name"
+    return None
+
+
+_WA_PREFIX = re.compile(r"^\[[^\]]{3,40}\]\s*[^:\[\]]{1,40}:\s*")   # [12:30, 05/12/2026] Nom:
+_TAG = re.compile(r"^[A-Za-z][A-Za-z0-9 ]{0,14}$")                      # Kw, Kha, Min, As, Mlk, kha insta
+
+
+def parse_orders(text: str) -> pd.DataFrame:
+    """كيقرا عدد كبير من الطلبيات ملصوقة مرة وحدة.
+    بداية طلبية جديدة كتعرف من: سطر المصدر (Kw/Kha/Min/As/Mlk...)، أو سطر AⵣNAG SHOP،
+    أو تكرار نفس الخانة (مثلا اسم المنتوج) — حتى إلى ما كانش الفاصل."""
+    recs, rec, last = [], {"team": ""}, None
+
+    def flush():
+        nonlocal rec, last
+        if len(rec) > 1:
+            recs.append(rec)
+        rec, last = {"team": ""}, None
+
+    for raw in text.replace("\r", "").split("\n"):
+        line = _WA_PREFIX.sub("", raw.translate(_INVIS))
+        line = re.sub(r"^[\W_]+", "", line).strip()
+        if not line:
+            continue
+        up = line.upper()
+        if "SHOP" in up or "AZNAG" in up.replace("ⵣ", "Z"):
+            flush()
+            continue
+        if ":" not in line and "：" not in line:
+            has_fields = len(rec) > 1
+            if _TAG.match(line):
+                if has_fields:
+                    flush()                      # سطر مصدر بعد المعلومات = طلبية جديدة
+                rec["team"] = line
+            elif not has_fields:
+                if len(line) <= 25:
+                    rec["team"] = line           # مصدر بالعربية
+            elif last:
+                rec[last] += " " + line          # تكملة العنوان فسطر ثاني
+            continue
+        key, val = re.split(r"[:：]", line, maxsplit=1)
+        f = _field(key)
+        if not f:
+            continue
+        if f in rec:
+            flush()                              # نفس الخانة تعاودات = طلبية جديدة
+        rec[f] = val.translate(_DIGITS).strip()
+        last = f
+    flush()
+
+    rows = []
+    for rec in recs:
+        m = re.search(r"\d+(?:[.,]\d+)?", rec.get("price", ""))
+        price = float(m.group().replace(",", ".")) if m else 0
+        q = re.search(r"\d+", rec.get("qty", "1"))
+        qty = int(q.group()) if q else 1
+        prod = rec.get("product", "").strip()
+        pre = PRODUCT_PREFIX.get(prod.upper(), "")
+        march = " ".join(x for x in [pre, prod] if x)
+        if rec.get("size"):
+            march += f" ({rec['size'].strip()})"
+        if rec.get("color"):
+            march += f" {rec['color'].strip()}"
+        if qty > 1:
+            march += f" (عدد {qty})"
+        rows.append({
+            "DESTINATAIRE": rec.get("name", ""), "VILLE": rec.get("city", ""),
+            "TELEPHONE": clean_phone(rec.get("phone", "")), "ADRESSE": rec.get("address", ""),
+            "PRIX": price, "EQUIPE": rec.get("team", ""), "COMMENTAIRE": "",
+            "MARCHANDISE": march.strip(), "TELEPHONE2": clean_phone(rec.get("phone2", "")),
+        })
+    return pd.DataFrame(rows)
 
 
 # ----------------------------------------------------------------------------
@@ -226,7 +313,7 @@ st.title("📦 AZNAG SHOP — معالجة دفعة الطلبيات")
 with st.sidebar:
     st.header("⚙️ الإعدادات")
     add_price = st.number_input("الزيادة على الثمن (درهم)", value=1.0, step=1.0)
-    comment_prefix = st.text_input("بادئة الهاتف 2 في التعليق", value="Tél 2 : ")
+    comment_prefix = st.text_input("بادئة قبل الهاتف 2 في التعليق (اختياري)", value="")
     phone2_col = st.text_input("اسم عمود الهاتف 2 (إلى كان موجود)", value="TELEPHONE2")
     st.caption("إلى ما كاينش هاد العمود، التطبيق كيجيب الرقم الثاني من خانة TELEPHONE أو COMMENTAIRE.")
     st.subheader("قواميس إضافية")
@@ -245,47 +332,64 @@ def parse_map(txt: str) -> dict:
     return d
 
 
-up = st.file_uploader("ارفع ملف الدفعة (Excel)", type=["xlsx", "xls"])
+ar = re.compile(r"[\u0600-\u06FF]")
 
-if up:
-    raw = up.getvalue()
-    df_in = pd.read_excel(io.BytesIO(raw), dtype=str)
-    st.subheader("قبل")
-    st.dataframe(df_in, use_container_width=True)
-    try:
-        df_out = process(
-            pd.read_excel(io.BytesIO(raw), dtype={"TELEPHONE": str}),
-            add_price, parse_map(cities_txt), parse_map(sources_txt),
-            comment_prefix, phone2_col.strip().upper() or None,
-        )
-    except Exception as e:
-        st.error(str(e))
-        st.stop()
 
-    st.subheader("بعد")
+def show_result(df_out, base, template=None):
+    st.subheader("النتيجة")
     st.dataframe(df_out, use_container_width=True)
-
-    # تنبيه على المدن/المصادر اللي بقات بالعربية
-    ar = re.compile(r"[\u0600-\u06FF]")
     bad_c = sorted({v for v in df_out["VILLE"] if ar.search(str(v))})
     bad_s = sorted({v for v in df_out["EQUIPE"] if ar.search(str(v))})
     if bad_c:
         st.warning("مدن باقة بالعربية، زيدها فالقاموس: " + " ، ".join(bad_c))
     if bad_s:
         st.warning("مصادر باقة بالعربية، زيدها فالقاموس: " + " ، ".join(bad_s))
-
     c1, c2, c3 = st.columns(3)
     c1.metric("عدد الطلبيات", len(df_out))
     c2.metric("مجموع الثمن", f"{int(df_out['PRIX'].sum())} DH")
     c3.metric("طلبيات بهاتف 2", int((df_out["COMMENTAIRE"].str.len() > 0).sum()))
-
-    base = up.name.rsplit(".", 1)[0]
     st.download_button(
-        "⬇️ تنزيل الملف الجاهز",
-        data=to_excel_bytes(df_out, raw if up.name.lower().endswith("xlsx") else None),
-        file_name=f"{base}_traite.xlsx",
+        "⬇️ تنزيل الملف الجاهز", data=to_excel_bytes(df_out, template),
+        file_name=f"{base}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         type="primary",
     )
-else:
-    st.info("ارفع ملف Excel بنفس الأعمدة: " + " | ".join(REQUIRED))
+
+
+tab1, tab2 = st.tabs(["📋 لصق الطلبيات", "📁 رفع ملف Excel"])
+
+with tab1:
+    txt = st.text_area("Colle ici toutes les commandes — لصق جميع الطلبيات هنا", height=350)
+    fname = st.text_input("سمية الملف", value="Commandes")
+    if txt.strip():
+        parsed = parse_orders(txt)
+        if parsed.empty:
+            st.error("ما لقيت حتى طلبية فالنص الملصوق.")
+        else:
+            by_team = parsed["EQUIPE"].replace("", "(بلا مصدر)").value_counts()
+            st.success(f"✅ {len(parsed)} طلبية — " + " | ".join(f"{k}: {v}" for k, v in by_team.items()))
+            miss = parsed[(parsed["TELEPHONE"] == "") | (parsed["PRIX"] == 0) | (parsed["DESTINATAIRE"] == "")]
+            if len(miss):
+                st.warning(f"{len(miss)} طلبية ناقصة (هاتف/ثمن/اسم): " + " ، ".join(
+                    str(i + 1) for i in miss.index))
+            try:
+                out = process(parsed, add_price, parse_map(cities_txt), parse_map(sources_txt),
+                              comment_prefix, "TELEPHONE2")
+                show_result(out, fname.strip() or "Commandes")
+            except Exception as e:
+                st.error(str(e))
+
+with tab2:
+    up = st.file_uploader("ارفع ملف الدفعة (Excel)", type=["xlsx", "xls"])
+    if up:
+        raw = up.getvalue()
+        try:
+            out = process(pd.read_excel(io.BytesIO(raw), dtype={"TELEPHONE": str}),
+                          add_price, parse_map(cities_txt), parse_map(sources_txt),
+                          comment_prefix, phone2_col.strip().upper() or None)
+            show_result(out, up.name.rsplit(".", 1)[0] + "_traite",
+                        raw if up.name.lower().endswith("xlsx") else None)
+        except Exception as e:
+            st.error(str(e))
+    else:
+        st.info("الأعمدة المطلوبة: " + " | ".join(REQUIRED))
